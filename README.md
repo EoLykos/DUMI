@@ -10,7 +10,7 @@ An installer for Unreal Engine games that installs [UE4SS](https://github.com/UE
 - `Installer\Install-CronosMods.ps1`: the installer script, which does the work. It's plain PowerShell and easy to read.
 - `Installer\payload\`: the mod files and the UE4SS settings file the installer writes.
 
-The repository doesn't include the built `.exe` or the UE4SS zip. You build the app yourself, following the steps below.
+The repository doesn't include the built `.exe` or the UE4SS zip. The app downloads UE4SS itself.
 
 ## Build the app
 
@@ -22,14 +22,20 @@ The repository doesn't include the built `.exe` or the UE4SS zip. You build the 
    powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
    ```
 
-4. The built app is written to `Installer\CronosModsInstaller.exe`.
+4. The built app is written to `Installer\DUMI.exe`.
 
-The current version also expects the pinned UE4SS release at `Installer\core\UE4SS_v4.0.0.zip`. That zip isn't in this repository, so download it from the [UE4SS releases page](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0). Its SHA-256 is `251AD0D1381A241750E036F5918CBF2B5D7EC58EBC608CB2DD09D459D0C81E45`. A future version will download and check this file automatically.
+## UE4SS download
+
+When you click an install button, the app downloads UE4SS 4.0.0 from its [GitHub release](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0). It checks the file's SHA-256 against this value before installing anything:
+
+`251AD0D1381A241750E036F5918CBF2B5D7EC58EBC608CB2DD09D459D0C81E45`
+
+The verified copy is kept in `%LOCALAPPDATA%\CronosModsInstaller\downloads`. If the download or the check fails, nothing is installed.
 
 ## Using the app
 
 1. Close the game.
-2. Run `CronosModsInstaller.exe`. Windows may show a warning because the app isn't signed. Click "More info", then "Run anyway".
+2. Run `DUMI.exe`. Windows may show a warning because the app isn't signed. Click "More info", then "Run anyway".
 3. Check the game folder at the top, and use "Choose..." if it's wrong.
 4. Click the button for what you want to do.
 
@@ -39,9 +45,9 @@ All code is here. The `.exe` is built from `App\CronosModsInstaller.cs` by `App\
 
 ## Status
 
-- Standalone and U+ installs work on Steam installs of the game.
+- Standalone install (UE4SS and the mod) tested on a Steam install of the game.
+- U+ install and uninstall tested.
 - Epic Games and GOG installs are not yet tested.
-- Mod versions are listed in the repository history.
 
 ## License
 
