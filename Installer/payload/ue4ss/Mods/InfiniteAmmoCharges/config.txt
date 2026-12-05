@@ -1,0 +1,4 @@
+# Infinite Ammo/Charges settings. Edit, save, then restart the game.
+#   scope=all      every weapon that uses this ammo component (includes base-game guns and the shotgun)
+#   scope=gladius  Lazarus Gladius only
+scope=all
