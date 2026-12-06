@@ -1,0 +1,19 @@
+# DirectionalSprintBoost settings. Edit, save, then restart the game.
+#
+# Each value is a speed multiplier for moving straight ahead of the camera. 1.0 = no boost, 1.5 = 50% faster.
+# Allowed range: 1.0 to 3.0. Strafing and diagonal movement are never boosted.
+#
+# Base game (Cronos: The New Dawn)
+base_walk=1.4
+base_sprint=1.4
+#
+# Lazarus DLC. Its character animations are different. Raising lazarus_walk above 1.0 makes the walk
+# animation look wrong (the limp is not built for higher speeds), so walking is left at normal speed.
+lazarus_walk=1.0
+lazarus_sprint=1.15
+#
+# angle: how far (in degrees) the movement direction can differ from the camera for the boost to turn on
+angle=30
+# angle_exit: once the boost is on, it turns off when the direction passes this angle. Keep it above angle,
+# and below 45, because holding W+A or W+D moves you at about 45 degrees and should not be boosted.
+angle_exit=31
