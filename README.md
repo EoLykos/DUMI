@@ -11,6 +11,27 @@ An installer for Unreal Engine games that installs [UE4SS](https://github.com/UE
 - `Installer\payload\`: the mod files and the UE4SS settings file the installer writes.
 
 The repository doesn't include the built `.exe` or the UE4SS zip. The app downloads UE4SS itself.
+## Mods
+Both mods are plain Lua scripts under `Installer\payload\ue4ss\Mods\`. Each has a `config.txt` you can edit. Restart the game after a change.
+### InfiniteAmmoCharges
+Refills a weapon's magazine to full after each shot. Reserve ammo is never touched. `scope=all` applies it to every weapon that uses the game's ammo component (base-game guns and the shotgun included), and `scope=gladius` limits it to the Lazarus Gladius.
+### DirectionalSprintBoost
+Speeds up the player when moving straight ahead of the camera. Strafing and diagonal movement (W+A, W+D) stay at normal speed, so turning corners still feels right.
+- The game's own speed multiplier is used, because the game resets `MaxWalkSpeed` every frame. The game applies that multiplier twice, so the mod sends the square root of your setting. Each number in the config is the real speed change: `1.4` means 40% faster.
+- It picks a profile by checking which character is loaded: the base game or the Lazarus DLC. Each profile has its own walk and sprint boost.
+- Settings (`config.txt`, range 1.0 to 3.0, 1.0 means no boost):
+
+  | Setting | Default | Meaning |
+  |---|---|---|
+  | `base_walk` | 1.4 | Walk boost in the base game |
+  | `base_sprint` | 1.4 | Sprint boost in the base game |
+  | `lazarus_walk` | 1.0 | Walk boost in Lazarus |
+  | `lazarus_sprint` | 1.15 | Sprint boost in Lazarus |
+  | `angle` | 30 | Degrees from the camera direction within which the boost turns on |
+  | `angle_exit` | 31 | Degrees at which the boost turns off again |
+
+- Lazarus walking is left at 1.0 on purpose. That character's walk animation has a limp and looks wrong at higher speeds. You can raise `lazarus_walk` anyway.
+- The script polls every 150 ms. A faster loop (16 ms) crashed the game, because UE4SS ran out of callback slots.
 
 ## Build the app
 
@@ -45,7 +66,8 @@ All code is here. The `.exe` is built from `App\CronosModsInstaller.cs` by `App\
 
 ## Status
 
-- Standalone install (UE4SS and the mod) tested on a Steam install of the game.
+- Standalone install (UE4SS and InfiniteAmmoCharges) tested on a Steam install of the game.
+- DirectionalSprintBoost tested in the base game and in Lazarus. It has not yet been tested through DUMI's installer, only by copying the files into the game.
 - U+ install and uninstall tested.
 - Epic Games and GOG installs are not yet tested.
 
