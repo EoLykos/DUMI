@@ -4,8 +4,8 @@ An installer for Unreal Engine games that installs [UE4SS](https://github.com/UE
 
 ## What's in this repository
 
-- `App\CronosModsInstaller.cs`: the Windows app (a window with buttons). It runs the installer script.
-- `App\build.ps1`: builds the app with the C# compiler that comes with Windows.
+- `App\CronosModsInstaller.cs`: the Windows app (a window with a mod list and buttons). It runs the installer script.
+- `App\build.ps1`: builds the app with the C# compiler that comes with Windows, and embeds the installer script in it.
 - `App\app.ico`: the app's icon.
 - `Installer\Install-CronosMods.ps1`: the installer script, which does the work. It's plain PowerShell and easy to read.
 - `Installer\payload\`: the mod files, the UE4SS settings file, and `manifest.json`, the list of mods and files with their SHA-256 hashes. The app downloads from here.
@@ -38,7 +38,7 @@ Speeds up the player when moving straight ahead of the camera. Strafing and diag
 ## Build the app
 
 1. Install nothing extra. Windows includes the C# compiler this uses (.NET Framework 4).
-2. Download or clone this repository, and keep the `App` and `Installer` folders together.
+2. Download or clone this repository, and keep the `App` and `Installer` folders together. The build reads `Installer\Install-CronosMods.ps1`.
 3. Open PowerShell in the `App` folder and run:
 
    ```
@@ -46,6 +46,8 @@ Speeds up the player when moving straight ahead of the camera. Strafing and diag
    ```
 
 4. The built app is written to `Installer\DUMI.exe`.
+
+The build embeds `Installer\Install-CronosMods.ps1` inside the exe, so `DUMI.exe` works when copied on its own. It needs nothing beside it. When it runs, the app writes that script to `%LOCALAPPDATA%\CronosModsInstaller\bin` and runs it from there with PowerShell. The script in `bin` is always a byte-for-byte copy of the one built into the exe.
 
 ## UE4SS download
 
@@ -93,10 +95,11 @@ All code is here. The `.exe` is built from `App\CronosModsInstaller.cs` by `App\
 
 - Standalone install (UE4SS and InfiniteAmmoCharges) tested on a Steam install of the game.
 - FasterMovement tested in the base game and in Lazarus.
-- The mod list, download checks, and the install, remove, and undo actions are tested on a fake game folder against a local copy of the mod list. They have not yet been tested against GitHub or on a real game install through the app's window.
+- The mod list, download checks, and the install, remove, and undo actions are tested on a fake game folder. The mod list loads from GitHub, and each file is verified against the manifest. "Remove selected mods" is tested through the window on a Steam install of the game.
+- "Install UE4SS + selected mods" and the UE4SS update button have been tested only on a fake game folder, not yet through the window on a real install.
 - U+ install and uninstall (the older all-mods version) were tested on a real game install.
 - Epic Games and GOG installs are not yet tested.
 
 ## License
 
-Not yet chosen.
+MIT. See the `LICENSE` file. It covers the app, the installer script, the tools, and the mods in this repository. It doesn't cover UE4SS, which the app downloads from its own project (also MIT), or the game itself.

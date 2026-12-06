@@ -28,7 +28,7 @@ namespace CronosModsInstaller
         public const string PinnedSha256 = "251AD0D1381A241750E036F5918CBF2B5D7EC58EBC608CB2DD09D459D0C81E45";
 
         public static readonly string AppDir = AppDomain.CurrentDomain.BaseDirectory;
-        public static readonly string InstallerScript = Path.Combine(AppDir, "Install-CronosMods.ps1");
+        public const string ScriptName = "Install-CronosMods.ps1";
         // DUMI_DATA_DIR is for testing only. Normally this is %LOCALAPPDATA%\CronosModsInstaller.
         public static readonly string DataDir = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DUMI_DATA_DIR"))
             ? Environment.GetEnvironmentVariable("DUMI_DATA_DIR")
@@ -36,6 +36,43 @@ namespace CronosModsInstaller
         public static readonly string LogFile = Path.Combine(DataDir, "install.log");
         // Where the verified UE4SS zip is kept between installs.
         public static readonly string CoreCache = Path.Combine(DataDir, "downloads", "UE4SS_v4.0.0.zip");
+
+        // Returns the path to the installer script. The script is stored inside this exe and written to
+        // %LOCALAPPDATA%\CronosModsInstaller\bin before each run (the write is skipped when the file is already identical).
+        // A development build without the embedded copy uses a script next to the exe instead.
+        public static string EnsureScript()
+        {
+            byte[] bytes = null;
+            using (Stream s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(ScriptName))
+            {
+                if (s != null)
+                {
+                    using (var ms = new MemoryStream())
+                    {
+                        s.CopyTo(ms);
+                        bytes = ms.ToArray();
+                    }
+                }
+            }
+            if (bytes == null)
+            {
+                string beside = Path.Combine(AppDir, ScriptName);
+                if (!File.Exists(beside))
+                    throw new FileNotFoundException("The installer script is not built into this app and was not found next to it.");
+                return beside;
+            }
+            string dir = Path.Combine(DataDir, "bin");
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, ScriptName);
+            bool same = false;
+            if (File.Exists(path))
+            {
+                same = string.Equals(PayloadSource.Sha256OfBytes(File.ReadAllBytes(path)),
+                                     PayloadSource.Sha256OfBytes(bytes), StringComparison.Ordinal);
+            }
+            if (!same) File.WriteAllBytes(path, bytes);
+            return path;
+        }
 
         // Returns the path to a verified UE4SS zip. Downloads it when the cached copy is missing or does not match the pinned hash.
         public static async Task<string> EnsureCoreAsync(Action<string> log)
@@ -87,7 +124,8 @@ namespace CronosModsInstaller
             var found = GameFinder.FindAll();
             sb.AppendLine("game installs found: " + found.Count);
             foreach (var f in found) sb.AppendLine("  " + f);
-            sb.AppendLine("installer script present: " + File.Exists(InstallerScript));
+            try { sb.AppendLine("installer script ready: " + EnsureScript()); }
+            catch (Exception ex) { sb.AppendLine("installer script failed: " + ex.Message); }
             try
             {
                 string core = Program.EnsureCoreAsync(s => sb.AppendLine("  core: " + s)).Result;
@@ -672,9 +710,13 @@ namespace CronosModsInstaller
         void Initialize()
         {
             var loading = LoadModsAsync();
-            if (!File.Exists(Program.InstallerScript))
+            try
             {
-                Log("Install-CronosMods.ps1 is missing from this folder. Put the app back in its Installer folder.");
+                Program.EnsureScript();
+            }
+            catch (Exception ex)
+            {
+                Log("Could not prepare the installer script: " + ex.Message);
                 SetBusy(false, false);
                 return;
             }
@@ -821,7 +863,7 @@ namespace CronosModsInstaller
             var psi = new ProcessStartInfo
             {
                 FileName = "powershell.exe",
-                Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + Program.InstallerScript + "\" " + arguments,
+                Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + Program.EnsureScript() + "\" " + arguments,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
