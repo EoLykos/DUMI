@@ -95,8 +95,9 @@ All code is here. The `.exe` is built from `App\CronosModsInstaller.cs` by `App\
 
 - Standalone install (UE4SS and InfiniteAmmoCharges) tested on a Steam install of the game.
 - FasterMovement tested in the base game and in Lazarus.
-- The mod list, download checks, and the install, remove, and undo actions are tested on a fake game folder. The mod list loads from GitHub, and each file is verified against the manifest. "Remove selected mods" is tested through the window on a Steam install of the game.
-- "Install UE4SS + selected mods" and the UE4SS update button have been tested only on a fake game folder, not yet through the window on a real install.
+- The mod list loads from GitHub, and each file is verified against the manifest.
+- "Install UE4SS + selected mods" and "Remove selected mods" are tested through the window on a Steam install of the game.
+- The undo button and the UE4SS update button are tested only on a fake game folder, not yet through the window on a real install.
 - U+ install and uninstall (the older all-mods version) were tested on a real game install.
 - Epic Games and GOG installs are not yet tested.
 
