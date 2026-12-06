@@ -1,0 +1,7 @@
+{
+  "id": "FasterMovement",
+  "name": "Faster Movement",
+  "version": "1.0.0",
+  "summary": "Walk and sprint faster when moving straight ahead. Strafing stays normal.",
+  "description": "Makes you move faster when you move straight ahead of the camera. Strafing and diagonal movement (W+A, W+D) stay at normal speed, so turning corners still feels natural. Walk and sprint speeds are set separately for the base game and the Lazarus DLC. Defaults: the base game is 40% faster for both walking and sprinting. Lazarus is 15% faster for sprinting only, because its walk animation has a limp that looks wrong at higher speeds. To change the speeds, edit config.txt in the mod's folder and restart the game. Each number is the real speed change, so 1.4 means 40% faster and 1.0 means no change."
+}

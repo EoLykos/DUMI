@@ -1,11 +1,14 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs UE4SS and the Cronos UE4SS script mods (Infinite Ammo/Charges) into the game.
+    Installs UE4SS and UE4SS script mods into the game (Cronos: The New Dawn).
 
 .DESCRIPTION
+    Use -Mods to pick which mods to install or remove (comma-separated names). Without -Mods, every mod in the
+    payload folder is used. Use -PayloadDir to read the mods from another folder, for example a downloaded copy.
+
     Standalone edition: installs the pinned UE4SS core (dwmapi.dll and the ue4ss\ files, never the Mods folder),
-    then the script mods. Keeps an existing UE4SS-settings.ini and config.txt.
+    then the script mods. Keeps an existing config.txt.
 
     U+ edition: never touches dwmapi.dll or UE4SS core. Copies the script mods and adds their mods.txt lines
     if missing. Re-run it after an UltraPlus update.
@@ -36,6 +39,16 @@ param(
 
     [string]$DataDir = (Join-Path $env:LOCALAPPDATA "CronosModsInstaller"),
 
+    # Folder that holds ue4ss\UE4SS-settings.ini and ue4ss\Mods\<mod>\... Default: the payload folder next to this script.
+    [string]$PayloadDir,
+
+    # Comma-separated mod names to install or remove (for example "InfiniteAmmoCharges,FasterMovement").
+    # Left out, Install uses every mod in the payload and RemoveMod removes every payload mod.
+    [string]$Mods,
+
+    # Standalone install of the UE4SS core and settings only. Mods already in the game are left as they are.
+    [switch]$CoreOnly,
+
     # Skips the Y/N prompts for Install and Uninstall. CheckUpdate always asks.
     [switch]$Yes
 )
@@ -48,18 +61,37 @@ $ScriptDir = $PSScriptRoot
 if (-not $ScriptDir) { $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $ScriptDir) { $ScriptDir = "G:\0 - Kiro Work Folder\Cronos_Modding\Installer" }
 if (-not $UE4SSZip) { $UE4SSZip = Join-Path $ScriptDir "core\UE4SS_v4.0.0.zip" }
+if (-not $PayloadDir) { $PayloadDir = Join-Path $ScriptDir "payload" }
 
 $Win64      = Join-Path $GameDir "Cronos\Binaries\Win64"
 $Ue4ss      = Join-Path $Win64 "ue4ss"
 $ModsDir    = Join-Path $Ue4ss "Mods"
 $ModsTxt    = Join-Path $ModsDir "mods.txt"
-$Payload    = Join-Path $ScriptDir "payload\ue4ss\Mods"
+$Payload    = Join-Path $PayloadDir "ue4ss\Mods"
 $BackupRoot = Join-Path $DataDir "backups"
 $LogFile    = Join-Path $DataDir "install.log"
 
 # Old mod folder names that this installer replaces: old name -> current name.
-$LegacyMods = @{ "GladiusMagFill" = "InfiniteAmmoCharges" }
+$LegacyMods = @{ "GladiusMagFill" = "InfiniteAmmoCharges"; "DirectionalSprintBoost" = "FasterMovement" }
 $LegacyNames = @($LegacyMods.Keys)
+
+# The mods chosen with -Mods, or $null when -Mods was not given. Names become folder names under Mods, and they
+# can come from a downloaded list, so only letters, digits, underscore and hyphen are accepted. No paths.
+$SelectedMods = $null
+if ($Mods) {
+    $SelectedMods = @($Mods -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+    if ($SelectedMods.Count -eq 0) { throw "-Mods was given but contains no mod names." }
+    foreach ($m in $SelectedMods) {
+        if ($m -notmatch '^[A-Za-z0-9_-]+$') { throw "Invalid mod name '$m'. Use letters, digits, underscore and hyphen only." }
+    }
+}
+
+# Old names to clean up, but only for mods that are part of this run. An old folder is never touched on behalf of a
+# mod that was not selected.
+function Get-LegacyNamesFor {
+    param([string[]]$Names)
+    return @($LegacyMods.Keys | Where-Object { $Names -contains $LegacyMods[$_] })
+}
 
 function Write-Log {
     param([string]$Message)
@@ -152,8 +184,11 @@ function Set-ModsTxtEnabled {
     } else {
         Save-Backup -Target $ModsTxt -Session $Session
     }
-    # Drop lines for old mod names so mods.txt never lists a mod that no longer exists.
-    $lines = @($lines | Where-Object { -not (Test-ModLine -Line $_ -Names $LegacyNames) })
+    # Drop lines for old mod names that these mods replace, so mods.txt never lists a mod that no longer exists.
+    $oldNames = @(Get-LegacyNamesFor -Names $Names)
+    if ($oldNames.Count -gt 0) {
+        $lines = @($lines | Where-Object { -not (Test-ModLine -Line $_ -Names $oldNames) })
+    }
     foreach ($name in $Names) {
         $found = $false
         $new = @()
@@ -177,10 +212,16 @@ function Get-PayloadMods {
     return @(Get-ChildItem -LiteralPath $Payload -Directory | ForEach-Object { $_.Name })
 }
 
+# The mods this run works on: the -Mods list, or every mod in the payload.
+function Get-ModNames {
+    if ($SelectedMods) { return $SelectedMods }
+    return Get-PayloadMods
+}
+
 # Moves the scope setting from an old mod folder to the new one, then removes the old folder (copy kept in backup).
 function Update-LegacyMods {
-    param([string]$Session)
-    foreach ($old in $LegacyMods.Keys) {
+    param([string]$Session, [string[]]$Names)
+    foreach ($old in (Get-LegacyNamesFor -Names $Names)) {
         $new = $LegacyMods[$old]
         $oldFolder = Join-Path $ModsDir $old
         if (-not (Test-Path -LiteralPath $oldFolder)) { continue }
@@ -198,16 +239,29 @@ function Update-LegacyMods {
     }
 }
 
+# Stops before anything is written or backed up if a chosen mod is not in the payload.
+function Assert-ModsAvailable {
+    $names = @(Get-ModNames)
+    if ($names.Count -eq 0) { throw "No mods to install." }
+    foreach ($name in $names) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Payload $name) -PathType Container)) {
+            throw "Mod '$name' was not found in $Payload. Nothing was installed."
+        }
+    }
+}
+
 function Install-ScriptMods {
     param([string]$Session)
-    $names = Get-PayloadMods
-    Update-LegacyMods -Session $Session
+    $names = @(Get-ModNames)
+    Update-LegacyMods -Session $Session -Names $names
     foreach ($name in $names) {
         Write-Log "Script mod: $name"
         $modSource = Join-Path $Payload $name
         Push-Location -LiteralPath $modSource
         try { $relNames = @(Get-ChildItem -Recurse -File -Name) } finally { Pop-Location }
         foreach ($relInMod in $relNames) {
+            # mod.json is the description shown in the app. It is not a game file.
+            if ($relInMod -eq "mod.json") { continue }
             $target = Join-Path (Join-Path $ModsDir $name) $relInMod
             if ($relInMod -eq "config.txt" -and (Test-Path -LiteralPath $target)) {
                 Write-Log "  kept your existing $name\config.txt"
@@ -255,7 +309,7 @@ function Install-Core {
 # Any existing settings file is backed up first, so custom settings are kept in the session folder.
 function Install-Settings {
     param([string]$Session)
-    $source = Join-Path $ScriptDir "payload\ue4ss\UE4SS-settings.ini"
+    $source = Join-Path $PayloadDir "ue4ss\UE4SS-settings.ini"
     if (-not (Test-Path -LiteralPath $source)) { throw "Settings file missing: $source" }
     $target = Join-Path $Ue4ss "UE4SS-settings.ini"
     Set-FileWithBackup -Source $source -Target $target -Session $Session
@@ -265,15 +319,24 @@ function Install-Standalone {
     param([string]$Zip, [string]$Expected)
     Assert-GameDir
     if (Test-GameRunning) { throw "The game is running. Close it, then run the installer again." }
+    if (-not $CoreOnly) { Assert-ModsAvailable }
+    # Check everything this install needs before anything is backed up or written.
+    $settingsFile = Join-Path $PayloadDir "ue4ss\UE4SS-settings.ini"
+    if (-not (Test-Path -LiteralPath $settingsFile)) { throw "Settings file missing: $settingsFile. Nothing was installed." }
     if (-not (Test-Path -LiteralPath $Zip)) { throw "UE4SS zip not found: $Zip" }
     Test-ZipHash -Path $Zip -Expected $Expected
-    if (-not (Confirm-Step "Install UE4SS core and script mods into $Win64?")) { Write-Log "Cancelled. No change made."; return }
+    $what = if ($CoreOnly) { "UE4SS core" } else { "UE4SS core and script mods" }
+    if (-not (Confirm-Step "Install $what into $Win64?")) { Write-Log "Cancelled. No change made."; return }
     $session = New-Session "Standalone"
     Write-Log "Standalone install. Backups: $session"
     Save-BeforeState -Session $session
     Install-Core -Zip $Zip -Session $session
     Install-Settings -Session $session
-    Install-ScriptMods -Session $session
+    if ($CoreOnly) {
+        Write-Log "Core only: the mods in the game were left as they are."
+    } else {
+        Install-ScriptMods -Session $session
+    }
     Write-Log "Standalone install finished. Start the game and check ue4ss\UE4SS.log."
 }
 
@@ -283,6 +346,7 @@ function Install-UPlus {
         throw "dwmapi.dll not found in $Win64. Install UE4SS first (UltraPlus or Standalone)."
     }
     if (Test-GameRunning) { throw "The game is running. Close it, then run the installer again." }
+    Assert-ModsAvailable
     if (-not (Confirm-Step "Copy script mods and mods.txt lines into $ModsDir? UE4SS core is not touched.")) { Write-Log "Cancelled. No change made."; return }
     $session = New-Session "UPlus"
     Write-Log "U+ install. Backups: $session"
@@ -295,7 +359,13 @@ function Uninstall-Mods {
     param([string]$Edition)
     Assert-GameDir
     if (Test-GameRunning) { throw "The game is running. Close it, then run the uninstaller again." }
-    $names = @(Get-PayloadMods) + $LegacyNames
+    if ($SelectedMods) {
+        $chosen = @($SelectedMods)
+    } else {
+        $chosen = @(Get-PayloadMods)
+    }
+    # Old names are removed only together with the mod that replaced them. With no -Mods list, that is all of them.
+    $names = @($chosen) + @(Get-LegacyNamesFor -Names $chosen)
     if (-not (Confirm-Step "Remove script mods [$($names -join ', ')] and their mods.txt lines?")) { Write-Log "Cancelled. No change made."; return }
     $session = New-Session "Uninstall$Edition"
     Write-Log "Uninstall. Backups: $session"
@@ -403,8 +473,12 @@ function Restore-Install {
         }
     }
 
-    # Mod folders this install created and left empty.
-    foreach ($name in @(Get-PayloadMods) + $LegacyNames) {
+    # Mod folders this install created and left empty. The names come from the backup record, so this works
+    # without the payload folder.
+    $touchedMods = @($manifest | ForEach-Object {
+        if ($_ -match '^(?:REPLACED|ADDED) ue4ss\\Mods\\([^\\]+)\\') { $Matches[1] }
+    } | Select-Object -Unique)
+    foreach ($name in ($touchedMods + $LegacyNames)) {
         $folder = Join-Path $ModsDir $name
         if (Test-Path -LiteralPath $folder) {
             Remove-EmptyFolders -Root $folder
@@ -518,7 +592,7 @@ switch ($Action) {
         Write-Log "Uninstall finished."
     }
     "RemoveMod" {
-        # Removes only the Infinite Ammo/Charges files and mods.txt lines. UE4SS stays in place.
+        # Removes only the payload mods' files and mods.txt lines. UE4SS stays in place.
         Uninstall-Mods -Edition $Edition | Out-Null
         Write-Log "Mod removed. UE4SS was left in place."
     }

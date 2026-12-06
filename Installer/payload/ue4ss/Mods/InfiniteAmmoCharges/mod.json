@@ -1,0 +1,7 @@
+{
+  "id": "InfiniteAmmoCharges",
+  "name": "Infinite Ammo/Charges",
+  "version": "1.0.0",
+  "summary": "Refills your weapon's magazine after every shot.",
+  "description": "Refills a weapon's magazine to full after each shot, so the magazine never runs dry. Reserve ammo is never touched. By default it works on every weapon that uses the game's ammo component, including the base game guns and the shotgun. To limit it to the Lazarus Gladius, set scope=gladius in config.txt in the mod's folder and restart the game."
+}

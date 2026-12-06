@@ -23,20 +23,53 @@ namespace CronosModsInstaller
         public const string GameFolderName = "Cronos. The New Dawn";
         // Path inside the game folder that proves it is the right install.
         public const string GameExeRelPath = @"Cronos\Binaries\Win64\Cronos-Win64-Shipping.exe";
-        // Pinned UE4SS v4.0.0 zip shipped in the core folder, and its SHA-256.
+        // Pinned UE4SS v4.0.0 release on GitHub, and the SHA-256 of its zip. The app downloads and checks this file.
+        public const string CoreUrl = "https://github.com/UE4SS-RE/RE-UE4SS/releases/download/v4.0.0/UE4SS_v4.0.0.zip";
         public const string PinnedSha256 = "251AD0D1381A241750E036F5918CBF2B5D7EC58EBC608CB2DD09D459D0C81E45";
 
         public static readonly string AppDir = AppDomain.CurrentDomain.BaseDirectory;
         public static readonly string InstallerScript = Path.Combine(AppDir, "Install-CronosMods.ps1");
-        public static readonly string CoreZip = Path.Combine(AppDir, "core", "UE4SS_v4.0.0.zip");
-        public static readonly string DataDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CronosModsInstaller");
+        // DUMI_DATA_DIR is for testing only. Normally this is %LOCALAPPDATA%\CronosModsInstaller.
+        public static readonly string DataDir = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DUMI_DATA_DIR"))
+            ? Environment.GetEnvironmentVariable("DUMI_DATA_DIR")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CronosModsInstaller");
         public static readonly string LogFile = Path.Combine(DataDir, "install.log");
+        // Where the verified UE4SS zip is kept between installs.
+        public static readonly string CoreCache = Path.Combine(DataDir, "downloads", "UE4SS_v4.0.0.zip");
+
+        // Returns the path to a verified UE4SS zip. Downloads it when the cached copy is missing or does not match the pinned hash.
+        public static async Task<string> EnsureCoreAsync(Action<string> log)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(CoreCache));
+            if (File.Exists(CoreCache) && string.Equals(MainForm.Sha256Hex(CoreCache), PinnedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                log("UE4SS 4.0.0 is already downloaded and verified.");
+                return CoreCache;
+            }
+
+            log("Downloading UE4SS 4.0.0 from GitHub...");
+            using (var client = MainForm.NewClient())
+            {
+                byte[] bytes = await client.GetByteArrayAsync(CoreUrl);
+                File.WriteAllBytes(CoreCache, bytes);
+            }
+            string hash = MainForm.Sha256Hex(CoreCache);
+            if (!string.Equals(hash, PinnedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(CoreCache);
+                throw new Exception("The download's SHA-256 does not match the pinned value. Nothing was installed.");
+            }
+            log("Downloaded and verified (SHA-256 matches).");
+            return CoreCache;
+        }
 
         [STAThread]
         static void Main(string[] args)
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            // DUMI_SOURCE points the mod list at a local folder (a copy of Installer\payload) for testing.
+            string sourceOverride = Environment.GetEnvironmentVariable("DUMI_SOURCE");
+            if (!string.IsNullOrEmpty(sourceOverride)) PayloadSource.Base = sourceOverride;
             if (args.Length > 0 && args[0] == "--selftest")
             {
                 SelfTest();
@@ -55,7 +88,15 @@ namespace CronosModsInstaller
             sb.AppendLine("game installs found: " + found.Count);
             foreach (var f in found) sb.AppendLine("  " + f);
             sb.AppendLine("installer script present: " + File.Exists(InstallerScript));
-            sb.AppendLine("core zip present: " + File.Exists(CoreZip));
+            try
+            {
+                string core = Program.EnsureCoreAsync(s => sb.AppendLine("  core: " + s)).Result;
+                sb.AppendLine("core zip ready: " + core);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("core download failed: " + ex.Message);
+            }
             try
             {
                 var rel = MainForm.FetchLatestAsync().Result;
@@ -64,6 +105,17 @@ namespace CronosModsInstaller
             catch (Exception ex)
             {
                 sb.AppendLine("update check failed: " + ex.Message);
+            }
+            try
+            {
+                sb.AppendLine("mod source: " + PayloadSource.Base);
+                var m = PayloadSource.LoadManifestAsync(s => sb.AppendLine("  " + s)).Result;
+                sb.AppendLine("mods listed: " + m.Mods.Count);
+                foreach (var mod in m.Mods) sb.AppendLine("  " + mod.Id + " " + mod.Version + " (" + mod.Files.Count + " files)");
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("mod list failed: " + ex.GetBaseException().Message);
             }
             File.WriteAllText(Path.Combine(Path.GetTempPath(), "cronos_selftest.txt"), sb.ToString());
         }
@@ -182,6 +234,283 @@ namespace CronosModsInstaller
         }
     }
 
+    class ManifestFile
+    {
+        public string Path;   // relative to the payload folder, with forward slashes, for example ue4ss/Mods/Name/Scripts/main.lua
+        public string Sha256; // upper-case hex
+        public long Size;
+    }
+
+    class ModInfo
+    {
+        public string Id;
+        public string Name;
+        public string Version;
+        public string Summary;
+        public string Description;
+        public List<ManifestFile> Files = new List<ManifestFile>();
+
+        // This is the text the checkbox list shows.
+        public override string ToString() { return Name + "  -  " + Summary; }
+    }
+
+    class Manifest
+    {
+        public List<ManifestFile> Core = new List<ManifestFile>();
+        public List<ModInfo> Mods = new List<ModInfo>();
+        public bool FromCache;
+    }
+
+    // Reads the mod list (manifest.json) and the mod files from GitHub, or from a local folder for testing.
+    // Nothing is trusted until it is checked: paths must stay inside ue4ss\, files must be small text files,
+    // and every file's SHA-256 must match the manifest before anything is written for the installer.
+    static class PayloadSource
+    {
+        public const string DefaultBase = "https://raw.githubusercontent.com/EoLykos/DUMI/main/Installer/payload";
+        public static string Base = DefaultBase;
+
+        const string CoreSettingsPath = "ue4ss/UE4SS-settings.ini";
+        const int MaxManifestBytes = 1024 * 1024;
+        const long MaxFileBytes = 2L * 1024 * 1024;
+        const long MaxTotalBytes = 10L * 1024 * 1024;
+        static readonly string[] AllowedExtensions = { ".lua", ".txt", ".ini" };
+        static readonly Regex IdRx = new Regex("^[A-Za-z0-9_-]{1,64}$");
+        static readonly Regex SegmentRx = new Regex("^[A-Za-z0-9_.-]{1,100}$");
+        static readonly Regex ReservedRx = new Regex("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", RegexOptions.IgnoreCase);
+        static readonly Regex HashRx = new Regex("^[A-F0-9]{64}$");
+
+        static string CacheDir { get { return Path.Combine(Program.DataDir, "cache"); } }
+        public static string StageDir { get { return Path.Combine(Program.DataDir, "payload"); } }
+
+        static bool IsRemote()
+        {
+            return Base.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static async Task<byte[]> ReadBytesAsync(string rel, long maxBytes)
+        {
+            if (Base.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                throw new Exception("Only https addresses are allowed for the mod source.");
+            if (IsRemote())
+            {
+                string url = Base.TrimEnd('/') + "/" + rel;
+                using (var client = MainForm.NewClient())
+                {
+                    client.Timeout = TimeSpan.FromSeconds(30);
+                    using (var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
+                    {
+                        if (!resp.IsSuccessStatusCode)
+                            throw new Exception("Could not download " + rel + " (HTTP " + (int)resp.StatusCode + "). The file may not be uploaded yet.");
+                        long? length = resp.Content.Headers.ContentLength;
+                        if (length.HasValue && length.Value > maxBytes)
+                            throw new Exception(rel + " is larger than the allowed size.");
+                        byte[] data = await resp.Content.ReadAsByteArrayAsync();
+                        if (data.Length > maxBytes) throw new Exception(rel + " is larger than the allowed size.");
+                        return data;
+                    }
+                }
+            }
+
+            string root = Path.GetFullPath(Base).TrimEnd('\\') + "\\";
+            string full = Path.GetFullPath(Path.Combine(root, rel.Replace('/', '\\')));
+            if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new Exception("The path " + rel + " points outside the mod source.");
+            var fi = new FileInfo(full);
+            if (!fi.Exists) throw new FileNotFoundException("Not found: " + rel);
+            if (fi.Length > maxBytes) throw new Exception(rel + " is larger than the allowed size.");
+            return File.ReadAllBytes(full);
+        }
+
+        public static string Sha256OfBytes(byte[] data)
+        {
+            using (var sha = SHA256.Create())
+            {
+                return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "");
+            }
+        }
+
+        static bool Matches(byte[] data, ManifestFile f)
+        {
+            return data.LongLength == f.Size
+                && string.Equals(Sha256OfBytes(data), f.Sha256, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static object Field(Dictionary<string, object> d, string key)
+        {
+            object v;
+            if (!d.TryGetValue(key, out v) || v == null) throw new Exception("The mod list is missing '" + key + "'.");
+            return v;
+        }
+
+        static string Text(Dictionary<string, object> d, string key, int maxLength)
+        {
+            string s = Convert.ToString(Field(d, key));
+            if (s.Length == 0 || s.Length > maxLength) throw new Exception("The mod list has a bad '" + key + "' value.");
+            return s;
+        }
+
+        static List<Dictionary<string, object>> Items(object o)
+        {
+            var list = new List<Dictionary<string, object>>();
+            var e = o as System.Collections.IEnumerable;
+            if (e == null || o is string) throw new Exception("The mod list has a bad entry.");
+            foreach (object x in e)
+            {
+                var dd = x as Dictionary<string, object>;
+                if (dd == null) throw new Exception("The mod list has a bad entry.");
+                list.Add(dd);
+            }
+            return list;
+        }
+
+        static void CheckPath(string path, string prefix, bool exact)
+        {
+            bool prefixOk = exact ? string.Equals(path, prefix, StringComparison.Ordinal)
+                                  : path.StartsWith(prefix, StringComparison.Ordinal);
+            if (!prefixOk) throw new Exception("The mod list has a file in an unexpected place: " + path);
+            foreach (string seg in path.Split('/'))
+            {
+                if (seg == "." || seg == ".." || seg.EndsWith(".", StringComparison.Ordinal) || !SegmentRx.IsMatch(seg)
+                    || ReservedRx.IsMatch(Path.GetFileNameWithoutExtension(seg)))
+                    throw new Exception("The mod list has an unsafe file path: " + path);
+            }
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            if (Array.IndexOf(AllowedExtensions, ext) < 0)
+                throw new Exception("The mod list has a file type that is not allowed: " + path);
+        }
+
+        static ManifestFile ParseFile(Dictionary<string, object> d, string prefix, bool exact)
+        {
+            var f = new ManifestFile();
+            f.Path = Convert.ToString(Field(d, "path"));
+            f.Sha256 = Convert.ToString(Field(d, "sha256")).ToUpperInvariant();
+            f.Size = Convert.ToInt64(Field(d, "size"));
+            CheckPath(f.Path, prefix, exact);
+            if (!HashRx.IsMatch(f.Sha256)) throw new Exception("The mod list has a bad SHA-256 for " + f.Path);
+            if (f.Size <= 0 || f.Size > MaxFileBytes) throw new Exception("The mod list has a bad size for " + f.Path);
+            return f;
+        }
+
+        public static Manifest Parse(byte[] data)
+        {
+            string json = Encoding.UTF8.GetString(data).TrimStart('\uFEFF');
+            var ser = new JavaScriptSerializer();
+            var root = ser.Deserialize<Dictionary<string, object>>(json);
+            if (root == null) throw new Exception("The mod list is empty.");
+            if (Convert.ToInt32(Field(root, "schema")) != 1)
+                throw new Exception("The mod list uses a newer format than this app understands. Please get the latest app.");
+
+            var m = new Manifest();
+            var core = Field(root, "core") as Dictionary<string, object>;
+            if (core == null) throw new Exception("The mod list has a bad 'core' section.");
+            foreach (var f in Items(Field(core, "files"))) m.Core.Add(ParseFile(f, CoreSettingsPath, true));
+
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var md in Items(Field(root, "mods")))
+            {
+                var mod = new ModInfo();
+                mod.Id = Convert.ToString(Field(md, "id"));
+                if (!IdRx.IsMatch(mod.Id)) throw new Exception("The mod list has a bad mod id: " + mod.Id);
+                if (!ids.Add(mod.Id)) throw new Exception("The mod list has the mod " + mod.Id + " twice.");
+                mod.Name = Text(md, "name", 80);
+                mod.Version = Text(md, "version", 40);
+                mod.Summary = Text(md, "summary", 200);
+                mod.Description = Text(md, "description", 4000);
+                string prefix = "ue4ss/Mods/" + mod.Id + "/";
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var fd in Items(Field(md, "files")))
+                {
+                    var f = ParseFile(fd, prefix, false);
+                    if (!seen.Add(f.Path)) throw new Exception("The mod list has the file " + f.Path + " twice.");
+                    mod.Files.Add(f);
+                }
+                if (mod.Files.Count == 0) throw new Exception("The mod " + mod.Id + " has no files.");
+                m.Mods.Add(mod);
+            }
+            return m;
+        }
+
+        // Loads the mod list. If it cannot be reached, the copy saved after the last successful load is used.
+        public static async Task<Manifest> LoadManifestAsync(Action<string> log)
+        {
+            byte[] data = null;
+            bool cached = false;
+            string cachePath = Path.Combine(CacheDir, "manifest.json");
+            try
+            {
+                data = await ReadBytesAsync("manifest.json", MaxManifestBytes);
+            }
+            catch (Exception ex)
+            {
+                if (!File.Exists(cachePath)) throw;
+                log("Could not reach the mod list (" + ex.Message + "). Using the copy saved from the last time.");
+                data = File.ReadAllBytes(cachePath);
+                cached = true;
+            }
+            Manifest m = Parse(data);
+            if (!cached)
+            {
+                Directory.CreateDirectory(CacheDir);
+                File.WriteAllBytes(cachePath, data);
+            }
+            m.FromCache = cached;
+            return m;
+        }
+
+        // Downloads the files for the chosen mods (and the UE4SS settings file when includeCore is true), checks every
+        // one against its SHA-256, and only then writes them into a fresh staging folder. Returns that folder.
+        // Verified files are kept in a cache named by hash, so a repeat install works offline.
+        public static async Task<string> StageAsync(Manifest m, IList<string> modIds, bool includeCore, Action<string> log)
+        {
+            var wanted = new List<ManifestFile>();
+            if (includeCore) wanted.AddRange(m.Core);
+            foreach (string id in modIds)
+            {
+                ModInfo mod = null;
+                foreach (var candidate in m.Mods) { if (candidate.Id == id) { mod = candidate; break; } }
+                if (mod == null) throw new Exception("The mod " + id + " is not in the mod list.");
+                wanted.AddRange(mod.Files);
+            }
+            long total = 0;
+            foreach (var f in wanted) total += f.Size;
+            if (total > MaxTotalBytes) throw new Exception("The chosen mods are larger than the allowed total size.");
+
+            var verified = new List<KeyValuePair<string, byte[]>>();
+            foreach (var f in wanted)
+            {
+                byte[] data = null;
+                string cacheFile = Path.Combine(CacheDir, f.Sha256 + ".bin");
+                if (File.Exists(cacheFile))
+                {
+                    byte[] c = File.ReadAllBytes(cacheFile);
+                    if (Matches(c, f)) data = c;
+                }
+                if (data == null)
+                {
+                    log("Downloading " + f.Path + "...");
+                    byte[] d = await ReadBytesAsync(f.Path, MaxFileBytes);
+                    if (!Matches(d, f))
+                        throw new Exception(f.Path + " does not match its SHA-256 in the mod list.");
+                    Directory.CreateDirectory(CacheDir);
+                    File.WriteAllBytes(cacheFile, d);
+                    data = d;
+                }
+                verified.Add(new KeyValuePair<string, byte[]>(f.Path, data));
+            }
+
+            string stage = StageDir;
+            if (Directory.Exists(stage)) Directory.Delete(stage, true);
+            foreach (var kv in verified)
+            {
+                string target = Path.Combine(stage, kv.Key.Replace('/', '\\'));
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                File.WriteAllBytes(target, kv.Value);
+            }
+            log("All " + verified.Count + " file(s) downloaded and verified.");
+            return stage;
+        }
+    }
+
     class ReleaseInfo
     {
         public string Tag;
@@ -201,47 +530,75 @@ namespace CronosModsInstaller
         readonly Button updateButton;
         readonly Button logButton;
         readonly Button chooseButton;
+        readonly Button removeButton;
+        readonly CheckedListBox modList;
+        readonly TextBox detailsBox;
+        Label modsLabel;
+        Manifest manifest;
+        bool busyNow;
+        bool gameKnownNow;
         string gameDir;
 
         public MainForm()
         {
-            Text = "Cronos Mods Installer";
-            ClientSize = new Size(640, 600);
+            Text = "Darrow's UE4SS Mods Installer";
+            ClientSize = new Size(640, 740);
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(480, 520);
+            MinimumSize = new Size(480, 660);
 
-            titleLabel = new Label { Text = "Cronos Mods Installer", Left = 12, Top = 10, Width = 616, Height = 34, Font = new Font("Segoe UI", 15f, FontStyle.Bold) };
+            titleLabel = new Label { Text = "Darrow's UE4SS Mods Installer", Left = 12, Top = 10, Width = 616, Height = 34, Font = new Font("Segoe UI", 15f, FontStyle.Bold) };
             var gameLabel = new Label { Text = "Game folder:", Left = 12, Top = 52, Width = 90 };
             gameBox = new TextBox { Left = 105, Top = 49, Width = 420, ReadOnly = true, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             chooseButton = new Button { Text = "Choose...", Left = 535, Top = 47, Width = 90, Anchor = AnchorStyles.Top | AnchorStyles.Right };
             chooseButton.Click += delegate { ChooseFolder(); };
 
-            standaloneButton = MakeButton("Install UE4SS + Infinite Ammo/Charges", 88, 0);
+            modsLabel = new Label { Text = "Mods: tick the ones you want", Left = 12, Top = 84, Width = 616 };
+            modList = new CheckedListBox
+            {
+                Left = 12, Top = 106, Width = 616, Height = 104, CheckOnClick = true, IntegralHeight = false,
+                HorizontalScrollbar = true,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            modList.SelectedIndexChanged += delegate { ShowDetails(); };
+            modList.ItemCheck += delegate { BeginInvoke(new Action(UpdateButtons)); };
+            detailsBox = new TextBox
+            {
+                Left = 12, Top = 214, Width = 616, Height = 84, Multiline = true, ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                Text = "Click a mod to read what it does.",
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+
+            standaloneButton = MakeButton("Install UE4SS + selected mods", 308, 0);
             standaloneButton.Click += async delegate { await InstallStandaloneAsync(); };
 
-            uplusButton = MakeButton("Install Infinite Ammo/Charges only (UltraPlus)", 88, 1);
+            uplusButton = MakeButton("Install selected mods only (UE4SS already installed, such as by UltraPlus)", 308, 1);
             uplusButton.Click += async delegate { await InstallUPlusAsync(); };
 
-            uninstallButton = MakeButton("Uninstall", 88, 2);
+            removeButton = MakeButton("Remove selected mods", 308, 2);
+            removeButton.Click += async delegate { await RemoveSelectedAsync(); };
+
+            uninstallButton = MakeButton("Undo the last install (restore the backup)", 308, 3);
             uninstallButton.Click += async delegate { await UninstallAsync(); };
 
-            updateButton = MakeButton("Check for UE4SS update", 88, 3);
+            updateButton = MakeButton("Check for UE4SS update", 308, 4);
             updateButton.Click += async delegate { await CheckUpdateAsync(); };
 
-            logButton = MakeButton("Open install log", 88, 4);
+            logButton = MakeButton("Open install log", 308, 5);
             logButton.Click += delegate { OpenLog(); };
 
-            activityLabel = new Label { Text = "Activity:", Left = 12, Top = 282, Width = 100 };
+            activityLabel = new Label { Text = "Activity:", Left = 12, Top = 540, Width = 100 };
             logBox = new TextBox
             {
-                Left = 12, Top = 304, Width = 616, Height = 282, Multiline = true, ReadOnly = true,
+                Left = 12, Top = 562, Width = 616, Height = 168, Multiline = true, ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical, Font = new Font("Consolas", 9f),
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
             };
 
             Controls.AddRange(new Control[] {
                 titleLabel, gameLabel, gameBox, chooseButton,
-                standaloneButton, uplusButton, uninstallButton, updateButton, logButton,
+                modsLabel, modList, detailsBox,
+                standaloneButton, uplusButton, removeButton, uninstallButton, updateButton, logButton,
                 activityLabel, logBox
             });
 
@@ -286,11 +643,20 @@ namespace CronosModsInstaller
                     tb.BorderStyle = BorderStyle.FixedSingle;
                     continue;
                 }
+                var lb = c as ListBox;
+                if (lb != null)
+                {
+                    lb.BackColor = Panel;
+                    lb.ForeColor = TextColor;
+                    lb.BorderStyle = BorderStyle.FixedSingle;
+                    continue;
+                }
                 c.BackColor = Bg;
                 c.ForeColor = TextColor;
             }
             titleLabel.ForeColor = Accent;
             activityLabel.ForeColor = Accent;
+            modsLabel.ForeColor = Accent;
 
             // The exe icon is set at build time (App\app.ico), so the window reuses it.
             try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
@@ -305,6 +671,7 @@ namespace CronosModsInstaller
 
         void Initialize()
         {
+            var loading = LoadModsAsync();
             if (!File.Exists(Program.InstallerScript))
             {
                 Log("Install-CronosMods.ps1 is missing from this folder. Put the app back in its Installer folder.");
@@ -361,13 +728,70 @@ namespace CronosModsInstaller
 
         void SetBusy(bool busy, bool gameKnown)
         {
-            bool enabled = !busy && gameKnown;
-            standaloneButton.Enabled = enabled;
-            uplusButton.Enabled = enabled;
+            busyNow = busy;
+            gameKnownNow = gameKnown;
+            UpdateButtons();
+        }
+
+        // Install and remove need a game folder, a loaded mod list, and at least one ticked mod.
+        void UpdateButtons()
+        {
+            bool enabled = !busyNow && gameKnownNow;
+            bool picked = manifest != null && modList.CheckedItems.Count > 0;
+            standaloneButton.Enabled = enabled && picked;
+            uplusButton.Enabled = enabled && picked;
+            removeButton.Enabled = enabled && picked;
             uninstallButton.Enabled = enabled;
-            updateButton.Enabled = !busy && gameKnown;
-            chooseButton.Enabled = !busy;
-            logButton.Enabled = !busy;
+            updateButton.Enabled = enabled && manifest != null;
+            chooseButton.Enabled = !busyNow;
+            logButton.Enabled = !busyNow;
+            modList.Enabled = !busyNow;
+        }
+
+        List<string> CheckedIds()
+        {
+            var ids = new List<string>();
+            foreach (object o in modList.CheckedItems) ids.Add(((ModInfo)o).Id);
+            return ids;
+        }
+
+        string CheckedNames()
+        {
+            var names = new List<string>();
+            foreach (object o in modList.CheckedItems) names.Add("  " + ((ModInfo)o).Name);
+            return string.Join("\n", names.ToArray());
+        }
+
+        static string IdsArg(List<string> ids)
+        {
+            // Ids are checked against [A-Za-z0-9_-] when the list is loaded, so this is safe inside quotes.
+            return " -Mods \"" + string.Join(",", ids.ToArray()) + "\"";
+        }
+
+        void ShowDetails()
+        {
+            var mod = modList.SelectedItem as ModInfo;
+            if (mod == null) return;
+            detailsBox.Text = mod.Name + "  (version " + mod.Version + ")\r\n\r\n" + mod.Description;
+        }
+
+        async Task LoadModsAsync()
+        {
+            Log("Loading the mod list from " + PayloadSource.Base + " ...");
+            try
+            {
+                manifest = await PayloadSource.LoadManifestAsync(Log);
+                modList.Items.Clear();
+                foreach (var m in manifest.Mods) modList.Items.Add(m, false);
+                Log(manifest.Mods.Count + " mod(s) available." + (manifest.FromCache ? " (saved copy)" : ""));
+            }
+            catch (Exception ex)
+            {
+                manifest = null;
+                Log("Could not load the mod list: " + ex.GetBaseException().Message);
+                Log("Check your internet connection and restart the app. You can still use the undo and log buttons.");
+            }
+            UpdateButtons();
         }
 
         bool HasGame()
@@ -451,27 +875,87 @@ namespace CronosModsInstaller
 
         async Task InstallStandaloneAsync()
         {
-            if (!HasGame()) return;
+            if (!HasGame() || manifest == null) return;
+            var ids = CheckedIds();
+            if (ids.Count == 0) return;
             var answer = MessageBox.Show(this,
-                "Install UE4SS 4.0.0 and Infinite Ammo/Charges into:\n" + gameDir + "\n\n" +
+                "Install UE4SS 4.0.0 and these mods into:\n" + gameDir + "\n\n" + CheckedNames() + "\n\n" +
                 "Existing UE4SS files and settings are backed up first. Close the game before continuing.\n\nContinue?",
-                "Install (UE4SS + mod)", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                "Install (UE4SS + mods)", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
-            Log("Installing UE4SS + Infinite Ammo/Charges (standalone)...");
-            await RunAndReport("-Edition Standalone -Action Install " + Common()
-                + " -UE4SSZip \"" + Program.CoreZip + "\" -ExpectedSha256 " + Program.PinnedSha256);
+            SetBusy(true, true);
+            string core, stage;
+            try
+            {
+                core = await Program.EnsureCoreAsync(Log);
+                stage = await PayloadSource.StageAsync(manifest, ids, true, Log);
+            }
+            catch (Exception ex)
+            {
+                Log("Could not download everything: " + ex.GetBaseException().Message);
+                Log("Check your internet connection, then try again. Nothing was installed.");
+                SetBusy(false, HasGame());
+                return;
+            }
+            Log("Installing UE4SS + the selected mods (standalone)...");
+            await RunAndReport("-Edition Standalone -Action Install " + Common() + IdsArg(ids)
+                + " -PayloadDir \"" + stage + "\""
+                + " -UE4SSZip \"" + core + "\" -ExpectedSha256 " + Program.PinnedSha256);
         }
 
         async Task InstallUPlusAsync()
         {
-            if (!HasGame()) return;
+            if (!HasGame() || manifest == null) return;
+            var ids = CheckedIds();
+            if (ids.Count == 0) return;
             var answer = MessageBox.Show(this,
-                "Copy Infinite Ammo/Charges and its mods.txt line into:\n" + gameDir + "\n\n" +
-                "UE4SS itself is not touched. Use this only when UltraPlus already installed UE4SS.\n\nContinue?",
-                "Install (UltraPlus)", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                "Copy these mods and their mods.txt lines into:\n" + gameDir + "\n\n" + CheckedNames() + "\n\n" +
+                "UE4SS itself is not touched. Use this only when UE4SS is already installed, for example by UltraPlus.\n\nContinue?",
+                "Install (mods only)", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
-            Log("Installing Infinite Ammo/Charges (UltraPlus edition)...");
-            await RunAndReport("-Edition UPlus -Action Install " + Common());
+            SetBusy(true, true);
+            string stage;
+            try
+            {
+                stage = await PayloadSource.StageAsync(manifest, ids, false, Log);
+            }
+            catch (Exception ex)
+            {
+                Log("Could not download the mods: " + ex.GetBaseException().Message);
+                Log("Check your internet connection, then try again. Nothing was installed.");
+                SetBusy(false, HasGame());
+                return;
+            }
+            Log("Installing the selected mods (UltraPlus edition)...");
+            await RunAndReport("-Edition UPlus -Action Install " + Common() + IdsArg(ids)
+                + " -PayloadDir \"" + stage + "\"");
+        }
+
+        async Task RemoveSelectedAsync()
+        {
+            if (!HasGame()) return;
+            var ids = CheckedIds();
+            if (ids.Count == 0) return;
+            var answer = MessageBox.Show(this,
+                "Remove these mods from:\n" + gameDir + "\n\n" + CheckedNames() + "\n\n" +
+                "A copy of each mod is kept in the backup folder. UE4SS and other mods stay in place. Close the game before continuing.\n\nContinue?",
+                "Remove mods", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes) return;
+            Log("Removing the selected mods...");
+            await RunAndReport("-Edition Standalone -Action RemoveMod " + Common() + IdsArg(ids));
+        }
+
+        // Removes every mod in the mod list. Used by the "no backup" and "remove only the mods" choices of the undo button.
+        async Task RemoveAllListedAsync()
+        {
+            if (manifest == null)
+            {
+                Log("The mod list is not loaded, so I cannot tell which mods to remove. Tick the mods and use \"Remove selected mods\".");
+                return;
+            }
+            var ids = new List<string>();
+            foreach (var m in manifest.Mods) ids.Add(m.Id);
+            await RunAndReport("-Edition Standalone -Action RemoveMod " + Common() + IdsArg(ids));
         }
 
         // Uninstall restores the newest install backup. Its type decides what the prompt offers.
@@ -483,10 +967,10 @@ namespace CronosModsInstaller
             if (last == null)
             {
                 var none = MessageBox.Show(this,
-                    "No install backup was found. Remove only the Infinite Ammo/Charges files? UE4SS stays in place.",
+                    "No install backup was found. Remove only the mod files this installer adds? UE4SS stays in place.",
                     "Uninstall", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (none != DialogResult.Yes) return;
-                await RunAndReport("-Edition Standalone -Action RemoveMod " + Common());
+                await RemoveAllListedAsync();
                 return;
             }
 
@@ -515,8 +999,8 @@ namespace CronosModsInstaller
             }
             else
             {
-                Log("Removing the mod only...");
-                await RunAndReport("-Edition Standalone -Action RemoveMod " + Common());
+                Log("Removing the mod files only...");
+                await RemoveAllListedAsync();
             }
         }
 
@@ -593,8 +1077,15 @@ namespace CronosModsInstaller
                 }
 
                 if (!HasGame()) return;
-                Log("Installing " + rel.Tag + " (standalone)...");
-                await RunAndReportAfterUpdate(zipPath, hash);
+                if (manifest == null)
+                {
+                    Log("The mod list is not loaded, so the UE4SS settings file is unavailable. Nothing was installed.");
+                    return;
+                }
+                // The update replaces the UE4SS core and settings only. Mods already in the game are left alone.
+                string stage = await PayloadSource.StageAsync(manifest, new List<string>(), true, Log);
+                Log("Installing " + rel.Tag + " (UE4SS core only)...");
+                await RunAndReportAfterUpdate(zipPath, hash, stage);
             }
             catch (Exception ex)
             {
@@ -606,11 +1097,12 @@ namespace CronosModsInstaller
             }
         }
 
-        async Task RunAndReportAfterUpdate(string zipPath, string hash)
+        async Task RunAndReportAfterUpdate(string zipPath, string hash, string stage)
         {
             try
             {
                 int code = await RunInstallerAsync("-Edition Standalone -Action Install " + Common()
+                    + " -CoreOnly -PayloadDir \"" + stage + "\""
                     + " -UE4SSZip \"" + zipPath + "\" -ExpectedSha256 " + hash);
                 Log(code == 0 ? "Update installed." : "Finished with an error (exit code " + code + ").");
             }
@@ -630,7 +1122,7 @@ namespace CronosModsInstaller
             Process.Start("notepad.exe", "\"" + Program.LogFile + "\"");
         }
 
-        static HttpClient NewClient()
+        public static HttpClient NewClient()
         {
             var client = new HttpClient();
             client.DefaultRequestHeaders.UserAgent.ParseAdd("CronosModsInstaller");

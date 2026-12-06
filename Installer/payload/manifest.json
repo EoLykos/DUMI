@@ -1,0 +1,53 @@
+{
+    "schema":  1,
+    "game":  "Cronos: The New Dawn",
+    "core":  {
+                 "files":  [
+                               {
+                                   "path":  "ue4ss/UE4SS-settings.ini",
+                                   "sha256":  "83BF8E5EE5C1B3F25B58674C377EABEB237D08CAF57C0E9542B6036732756CE5",
+                                   "size":  9552
+                               }
+                           ]
+             },
+    "mods":  [
+                 {
+                     "id":  "FasterMovement",
+                     "name":  "Faster Movement",
+                     "version":  "1.0.0",
+                     "summary":  "Walk and sprint faster when moving straight ahead. Strafing stays normal.",
+                     "description":  "Makes you move faster when you move straight ahead of the camera. Strafing and diagonal movement (W+A, W+D) stay at normal speed, so turning corners still feels natural. Walk and sprint speeds are set separately for the base game and the Lazarus DLC. Defaults: the base game is 40% faster for both walking and sprinting. Lazarus is 15% faster for sprinting only, because its walk animation has a limp that looks wrong at higher speeds. To change the speeds, edit config.txt in the mod\u0027s folder and restart the game. Each number is the real speed change, so 1.4 means 40% faster and 1.0 means no change.",
+                     "files":  [
+                                   {
+                                       "path":  "ue4ss/Mods/FasterMovement/config.txt",
+                                       "sha256":  "DE3B5F05772CB7310DBB3C56CAA29624D913BE1FFCC5A4AEF68B7BCBC0C561B8",
+                                       "size":  900
+                                   },
+                                   {
+                                       "path":  "ue4ss/Mods/FasterMovement/Scripts/main.lua",
+                                       "sha256":  "F7C506CDACB618CFECFBC998832A6CF4561687D8B755547DDE250DA9681C02F8",
+                                       "size":  9424
+                                   }
+                               ]
+                 },
+                 {
+                     "id":  "InfiniteAmmoCharges",
+                     "name":  "Infinite Ammo/Charges",
+                     "version":  "1.0.0",
+                     "summary":  "Refills your weapon\u0027s magazine after every shot.",
+                     "description":  "Refills a weapon\u0027s magazine to full after each shot, so the magazine never runs dry. Reserve ammo is never touched. By default it works on every weapon that uses the game\u0027s ammo component, including the base game guns and the shotgun. To limit it to the Lazarus Gladius, set scope=gladius in config.txt in the mod\u0027s folder and restart the game.",
+                     "files":  [
+                                   {
+                                       "path":  "ue4ss/Mods/InfiniteAmmoCharges/config.txt",
+                                       "sha256":  "77AFBF1ACDD3906F1F17B94D797CF335C60298CC27DA3A750A3F7DF672E236EE",
+                                       "size":  227
+                                   },
+                                   {
+                                       "path":  "ue4ss/Mods/InfiniteAmmoCharges/Scripts/main.lua",
+                                       "sha256":  "1B9D13D9065DC4CF49C65DF41A01CD1B714A9E2FF66B1A094852952498D36E97",
+                                       "size":  2504
+                                   }
+                               ]
+                 }
+             ]
+}

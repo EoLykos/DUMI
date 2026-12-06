@@ -8,7 +8,7 @@ if (-not (Test-Path -LiteralPath $csc)) { throw "C# compiler not found at $csc. 
 
 $src = Join-Path $PSScriptRoot "CronosModsInstaller.cs"
 $outDir = Join-Path $PSScriptRoot "..\Installer"
-$out = Join-Path $outDir "CronosModsInstaller.exe"
+$out = Join-Path $outDir "DUMI.exe"
 
 # Optional icon: put app.ico (multi-size: 16, 32, 48, 256) in this App folder and it is embedded in the exe.
 $iconArgs = @()
