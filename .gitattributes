@@ -1,0 +1,2 @@
+# Keep payload files byte-for-byte, so the SHA-256 hashes in manifest.json stay valid.
+Installer/payload/** -text
