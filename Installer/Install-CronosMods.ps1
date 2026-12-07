@@ -30,7 +30,9 @@ param(
     [ValidateSet("Standalone", "UPlus")]
     [string]$Edition,
 
-    [ValidateSet("Install", "Uninstall", "RemoveMod", "CheckUpdate")]
+    # Detect: lists any UE4SS install in the game folder and changes nothing (exit code 4 when there is none).
+    # RemoveAll: backs up and removes UE4SS (any known layout) together with every mod inside it. Undo restores it.
+    [ValidateSet("Install", "Uninstall", "RemoveMod", "CheckUpdate", "Detect", "RemoveAll")]
     [string]$Action = "Install",
 
     [string]$UE4SSZip,
@@ -128,8 +130,14 @@ function Test-GameRunning {
     return $false
 }
 
+# The path of a file relative to the game's Win64 folder. It cuts at the "\Cronos\Binaries\Win64\" marker instead of
+# at a fixed length, because the same folder can be spelled two ways (for example C:\Users\DARROW~1 and
+# C:\Users\Darrow Lykos), and a fixed length would cut in the wrong place.
 function Get-RelPath {
     param([string]$FullPath)
+    $marker = "\Cronos\Binaries\Win64\"
+    $i = $FullPath.IndexOf($marker, [StringComparison]::OrdinalIgnoreCase)
+    if ($i -ge 0) { return $FullPath.Substring($i + $marker.Length) }
     return $FullPath.Substring($Win64.Length).TrimStart('\')
 }
 
@@ -421,7 +429,7 @@ function Remove-EmptyFolders {
 # The newest install backup (standalone or U+). Backups that were already restored are renamed *_uninstalled.
 function Get-LatestInstallSession {
     return Get-ChildItem -LiteralPath $BackupRoot -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '_(Standalone|UPlus)$' } |
+        Where-Object { $_.Name -match '_(Standalone|UPlus|RemoveAll)$' } |
         Sort-Object Name -Descending |
         Select-Object -First 1
 }
@@ -454,6 +462,8 @@ function Restore-Install {
         $rel = $Matches[2]
         $target = Join-Path $Win64 $rel
         if ($kind -eq "REPLACED") {
+            # The folder may be gone (after "remove everything"), so make sure it exists first.
+            New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
             Copy-Item -LiteralPath (Join-Path (Join-Path $dir "files") $rel) -Destination $target -Force
         } elseif (Test-Path -LiteralPath $target -PathType Leaf) {
             Remove-Item -LiteralPath $target -Force
@@ -507,6 +517,173 @@ function Restore-Install {
     return $false
 }
 
+# ---- Finding and removing any UE4SS install ----
+
+# SHA-256 of the main DLL of every official release (checked 2026-12-06 against the GitHub release assets).
+# Used only to put a version name on what was found. A build that is not listed is still recognised as UE4SS.
+$KnownUE4SS = @{
+    '3843D81A8280096B0DE3C750EEBF15507E374C250DC551CBF07E7BE7ACC1E2BA' = '4.0.0'
+    '8AC18FBFFC1EF96B0662D4A2D537B3F224C26D65CAABA7989A9404C566102B26' = '3.0.1'
+    '42990CF41297746956D512CA63A9187645F46FCBF304D25410E7B850D9CAA123' = '3.0.0'
+    '8BF573BE46A78A16ADB64FD25F6A6D0DCFD946FE2FDF10E24C9D40848212DA93' = '2.5.2 (Standard build)'
+    'D8761783ED2612A7F2CAC2F629562882FDA9F3C8B2BBA479DD00183605D4602E' = '2.5.2 (Xinput build)'
+    'B762C775DA000F190836D641B6AF85656F537879B0C5BEF85D0057224EDB9A85' = '2.5.1 (Standard build)'
+    '20084CB578C6E5D3D54D736C29555B948A0EA5B5070AE3E4DA1A97A2F94E36EA' = '2.5.1 (Xinput build)'
+    'ED025BE0D03CC80967AEFB4885BE7D5495F7E1199CF62E8EB1C9DEF5EE4A447A' = '2.3.1 (Standard build)'
+    '49B9AFD4EECEB54961309E2A16BA6F72EAE18DD38BB9ABB9D9C49527FB442E7F' = '2.3.1 (Xinput build)'
+    '16E1AE29FD85FF68C4A0BADD9DFE63DEDCB91CD511F955CADBBEF4FD0B2559D9' = '2.3.0 (Standard build)'
+    'F0C0E21836E3D216AE8AA3D32A6A43F01523524D5DF918B943C11CDCFC212E5A' = '2.3.0 (Xinput build)'
+    '12A5DCEEC64795A6627EA83A0B0F4A5545D653E48B2A061C869247DA0F64FA2D' = '2.2.1 (Standard build)'
+    '8C6C1EBEBCB5A88D91006B1CB52AF9E68A18CB3AB79402B45226F9405BAA9C77' = '2.2.1 (Xinput build)'
+    '2A03DB20C4F930DFE741DFB028FFB7C51C6465D9AE1F22816CC881D90634581F' = '2.2.0 (Standard build)'
+    '2E23214793231D56F84941E4F288FB73AF058CA2B17902B6DE4C96D18AAEDACA' = '2.2.0 (Xinput build)'
+    '599C7B6469D43156EA5D75AF4120B7F2B0794D11F79750D689657090729347E2' = '2.1.1 (Standard build)'
+    '5EF7E6E0BFE14AEF15FA7CC9B3BAFE082EB9995E2715DEA0E95E3181C80A5D59' = '2.1.1 (Xinput build)'
+    'C6457D890376D52BB2C2FF6302EE826B7546365CE6EF85A948F589F5A8BFCBA9' = '2.1.0 (Standard build)'
+    'C3E42A6B82B7DD810915E7EF177464DAC0DCB23908212C37290AD9A3BDC18EE5' = '2.1.0 (Xinput build)'
+    'CDBBA1EBC7C0F4B706AF746743C4F98BE56C797852356DCDF7ED3BC811460274' = '1.3.5-RE (Standard build)'
+    '7D9E1A0DCD25B27C6BEFA0F8DA69B723801D8FA441ED64D394111779E9511927' = '1.3.5-RE (Xinput build)'
+}
+$DumiModNames  = @('InfiniteAmmoCharges', 'FasterMovement', 'GladiusMagFill', 'DirectionalSprintBoost')
+$BundledModNames = @('ActorDumperMod', 'BPML_GenericFunctions', 'BPModLoaderMod', 'CheatManagerEnablerMod', 'ConsoleCommandsMod',
+                     'ConsoleEnablerMod', 'Keybinds', 'LineTraceMod', 'SplitScreenMod', 'jsbLuaProfilerMod', 'shared')
+
+# A short name for the UE4SS DLL: its official version when the checksum is known, otherwise the build's commit id.
+function Get-Ue4ssLabel {
+    param([string]$DllPath)
+    $hash = (Get-FileHash -LiteralPath $DllPath -Algorithm SHA256).Hash
+    if ($KnownUE4SS.ContainsKey($hash)) { return "version " + $KnownUE4SS[$hash] }
+    $pv = (Get-Item -LiteralPath $DllPath).VersionInfo.ProductVersion
+    if ($pv) { return "a build that is not on the official list (commit $pv)" }
+    return "a version that is not on the official list"
+}
+
+# Looks for UE4SS in the game's exe folder, in every layout it has used:
+#   current:  dwmapi.dll (proxy) + ue4ss\UE4SS.dll, settings and Mods inside the ue4ss folder
+#   3.0.x:    dwmapi.dll (proxy) + UE4SS.dll + UE4SS-settings.ini + Mods, all beside the game exe
+#   2.x:      ue4ss.dll (Standard build) or xinput1_3.dll (Xinput build), plus UE4SS-settings.ini and Mods
+# Nothing is changed. A DLL is only counted when it is clearly UE4SS: the proxy by its file properties, and a main DLL
+# by its checksum or by sitting next to UE4SS-settings.ini.
+function Find-UE4SS {
+    $files = New-Object System.Collections.Generic.List[string]
+    $folders = New-Object System.Collections.Generic.List[string]
+    $installs = New-Object System.Collections.Generic.List[string]
+    $modDirs = New-Object System.Collections.Generic.List[string]
+
+    $proxies = @(Get-ChildItem -LiteralPath $Win64 -File -Filter *.dll -ErrorAction SilentlyContinue |
+        Where-Object { $_.VersionInfo.ProductName -eq 'UE4SS Injection Proxy' })
+
+    # Current layout: everything lives in the ue4ss folder.
+    $newDll = Join-Path $Ue4ss "UE4SS.dll"
+    $newIni = Join-Path $Ue4ss "UE4SS-settings.ini"
+    if ((Test-Path -LiteralPath $newDll -PathType Leaf) -or (Test-Path -LiteralPath $newIni -PathType Leaf)) {
+        if (Test-Path -LiteralPath $newDll -PathType Leaf) { $installs.Add("UE4SS " + (Get-Ue4ssLabel $newDll) + ", in the ue4ss folder") }
+        else { $installs.Add("the leftovers of a UE4SS install in the ue4ss folder (no UE4SS.dll)") }
+        $folders.Add($Ue4ss)
+        $modDirs.Add($ModsDir)
+    }
+
+    # Older layouts: the files sit beside the game exe.
+    $rootIni = Join-Path $Win64 "UE4SS-settings.ini"
+    $rootHasIni = Test-Path -LiteralPath $rootIni -PathType Leaf
+    $rootFound = $false
+    foreach ($n in 'UE4SS.dll', 'xinput1_3.dll') {
+        $p = Join-Path $Win64 $n
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        $known = $KnownUE4SS.ContainsKey((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash)
+        $big = (Get-Item -LiteralPath $p).Length -gt 1MB
+        if ($known -or ($rootHasIni -and $big)) {
+            $installs.Add("UE4SS " + (Get-Ue4ssLabel $p) + ", beside the game exe ($n, older layout)")
+            $files.Add($p); $rootFound = $true
+        }
+    }
+    if ($rootFound) {
+        if ($rootHasIni) { $files.Add($rootIni) }
+        $log = Join-Path $Win64 "UE4SS.log"
+        if (Test-Path -LiteralPath $log -PathType Leaf) { $files.Add($log) }
+        $rootMods = Join-Path $Win64 "Mods"
+        if (Test-Path -LiteralPath (Join-Path $rootMods "mods.txt") -PathType Leaf) { $folders.Add($rootMods); $modDirs.Add($rootMods) }
+    }
+
+    # The proxy DLL belongs to UE4SS in every layout, and is a leftover on its own when UE4SS.dll is gone.
+    if ($proxies.Count -gt 0) {
+        if ($installs.Count -eq 0) { $installs.Add("a UE4SS proxy DLL ($($proxies.Name -join ', ')) with no UE4SS.dll next to it") }
+        foreach ($p in $proxies) { $files.Add($p.FullName) }
+    }
+
+    return [pscustomobject]@{
+        Installs = @($installs)
+        Files    = @($files | Select-Object -Unique)
+        Folders  = @($folders | Select-Object -Unique)
+        ModDirs  = @($modDirs | Select-Object -Unique)
+    }
+}
+
+# Writes what Find-UE4SS found, in plain words.
+function Show-Ue4ssDetection {
+    param($Found)
+    Write-Log "Found:"
+    foreach ($i in $Found.Installs) { Write-Log "  - $i" }
+    Write-Log "Would be removed:"
+    foreach ($f in $Found.Files) { Write-Log ("  file    {0}  ({1:N0} bytes)" -f (Get-RelPath $f), (Get-Item -LiteralPath $f).Length) }
+    foreach ($d in $Found.Folders) {
+        $all = @(Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue)
+        $bytes = ($all | Measure-Object Length -Sum).Sum
+        Write-Log ("  folder  {0}\  ({1} files, {2:N1} MB)" -f (Get-RelPath $d), $all.Count, ($bytes / 1MB))
+    }
+    $dumi = @(); $bundled = @(); $other = @()
+    foreach ($md in $Found.ModDirs) {
+        if (-not (Test-Path -LiteralPath $md)) { continue }
+        foreach ($m in Get-ChildItem -LiteralPath $md -Directory -ErrorAction SilentlyContinue) {
+            if ($DumiModNames -contains $m.Name) { $dumi += $m.Name }
+            elseif ($BundledModNames -contains $m.Name) { $bundled += $m.Name }
+            else { $other += $m.Name }
+        }
+    }
+    $dumi = @($dumi | Sort-Object -Unique); $bundled = @($bundled | Sort-Object -Unique); $other = @($other | Sort-Object -Unique)
+    Write-Log "Mods inside, which go too:"
+    Write-Log ("  from this installer : " + $(if ($dumi.Count) { $dumi -join ', ' } else { "none" }))
+    Write-Log ("  bundled with UE4SS  : " + $(if ($bundled.Count) { $bundled -join ', ' } else { "none" }))
+    Write-Log ("  other mods          : " + $(if ($other.Count) { $other -join ', ' } else { "none" }))
+    if (@($other | Where-Object { $_ -like 'UltraPlus*' }).Count -gt 0) {
+        Write-Log "  NOTE: UltraPlus is installed. Removing UE4SS switches UltraPlus off until it is reinstalled."
+    }
+    Write-Log "Not touched: the game files, pak mods in Content\Paks\~mods, and other DLLs such as ReShade."
+}
+
+# Backs up and removes UE4SS and every mod inside it. Returns $true when something was removed.
+function Remove-Ue4ssEverything {
+    Assert-GameDir
+    if (Test-GameRunning) { throw "The game is running. Close it, then run this again." }
+    $found = Find-UE4SS
+    if ($found.Installs.Count -eq 0) { Write-Log "No UE4SS install was found in $Win64. Nothing to remove."; return $false }
+    Show-Ue4ssDetection -Found $found
+    if (-not (Confirm-Step "Remove UE4SS and all the mods listed above? A backup is made first and Undo restores it.")) { Write-Log "Cancelled. No change made."; return $false }
+
+    $session = New-Session "RemoveAll"
+    Write-Log "Remove everything. Backups: $session"
+
+    # Copy every file into the backup first, and check the copies, before anything is deleted.
+    $all = New-Object System.Collections.Generic.List[string]
+    foreach ($f in $found.Files) { if (Test-Path -LiteralPath $f -PathType Leaf) { $all.Add($f) } }
+    foreach ($d in $found.Folders) { foreach ($f in Get-ChildItem -LiteralPath $d -Recurse -File -Force) { $all.Add($f.FullName) } }
+    foreach ($f in $all) { Save-Backup -Target $f -Session $session }
+    foreach ($f in $all) {
+        $b = Join-Path (Join-Path $session "files") (Get-RelPath $f)
+        if (-not (Test-Path -LiteralPath $b -PathType Leaf) -or (Get-Item -LiteralPath $b).Length -ne (Get-Item -LiteralPath $f).Length) {
+            throw "The backup of $(Get-RelPath $f) is incomplete, so nothing was removed. The partial backup is in $session."
+        }
+    }
+    Write-Log "  backed up $($all.Count) files"
+
+    foreach ($f in $found.Files) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force; Write-Log ("  removed " + (Get-RelPath $f)) } }
+    foreach ($d in $found.Folders) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force; Write-Log ("  removed " + (Get-RelPath $d) + "\") } }
+
+    $left = Find-UE4SS
+    if ($left.Installs.Count -gt 0) { Write-Log "  WARNING: something is still detected: $($left.Installs -join '; ')" }
+    return $true
+}
+
 function Invoke-CheckUpdate {
     $api = "https://api.github.com/repos/UE4SS-RE/RE-UE4SS/releases/latest"
     $headers = @{ "User-Agent" = "CronosModsInstaller" }
@@ -558,7 +735,7 @@ if ($Action -eq "CheckUpdate") {
     return
 }
 
-if (-not $Edition -and $Action -ne "Uninstall") {
+if (-not $Edition -and $Action -notin "Uninstall", "Detect", "RemoveAll") {
     Write-Host "1) Standalone  (UE4SS core and script mods)"
     Write-Host "2) U+ edition  (script mods only, UE4SS core is never touched)"
     $pick = Read-Host "Choose 1 or 2"
@@ -579,8 +756,8 @@ switch ($Action) {
         if (Test-GameRunning) { throw "The game is running. Close it, then run the uninstaller again." }
         $session = Get-LatestInstallSession
         if (-not $session) { throw "No install backup found in $BackupRoot. Use RemoveMod to remove only the mod files." }
-        $kind = if ($session.Name -like "*_UPlus") { "U+ edition" } else { "standalone" }
-        if (-not (Confirm-Step "Restore the files from the last $kind install backup ($($session.Name))?")) { Write-Log "Cancelled. No change made."; return }
+        $kind = if ($session.Name -like "*_UPlus") { "U+ edition install" } elseif ($session.Name -like "*_RemoveAll") { "remove-everything" } else { "standalone install" }
+        if (-not (Confirm-Step "Restore the files from the last $kind backup ($($session.Name))?")) { Write-Log "Cancelled. No change made."; return }
         $fresh = Restore-Install -Session $session
         if ($fresh) {
             Remove-Item -LiteralPath $session.FullName -Recurse -Force
@@ -590,6 +767,19 @@ switch ($Action) {
             Write-Log "Backup kept as $($session.Name)_uninstalled."
         }
         Write-Log "Uninstall finished."
+    }
+    "Detect" {
+        # Reports any UE4SS install and changes nothing. Exit code 4 means none was found.
+        Assert-GameDir
+        $found = Find-UE4SS
+        if ($found.Installs.Count -eq 0) { Write-Log "No UE4SS install was found in $Win64."; exit 4 }
+        Show-Ue4ssDetection -Found $found
+    }
+    "RemoveAll" {
+        # Removes UE4SS (any known layout) and every mod inside it, after a full backup. "Undo" restores it.
+        $removed = Remove-Ue4ssEverything
+        if ($removed) { Write-Log "UE4SS and its mods were removed. Use Undo to put them back." }
+        else { exit 4 }
     }
     "RemoveMod" {
         # Removes only the payload mods' files and mods.txt lines. UE4SS stays in place.

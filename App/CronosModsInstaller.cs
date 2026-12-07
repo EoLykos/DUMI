@@ -569,6 +569,7 @@ namespace CronosModsInstaller
         readonly Button logButton;
         readonly Button chooseButton;
         readonly Button removeButton;
+        readonly Button removeEverythingButton;
         readonly CheckedListBox modList;
         readonly TextBox detailsBox;
         Label modsLabel;
@@ -580,9 +581,9 @@ namespace CronosModsInstaller
         public MainForm()
         {
             Text = "Darrow's UE4SS Mods Installer";
-            ClientSize = new Size(640, 740);
+            ClientSize = new Size(640, 780);
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(480, 660);
+            MinimumSize = new Size(480, 700);
 
             titleLabel = new Label { Text = "Darrow's UE4SS Mods Installer", Left = 12, Top = 10, Width = 616, Height = 34, Font = new Font("Segoe UI", 15f, FontStyle.Bold) };
             var gameLabel = new Label { Text = "Game folder:", Left = 12, Top = 52, Width = 90 };
@@ -616,19 +617,22 @@ namespace CronosModsInstaller
             removeButton = MakeButton("Remove selected mods", 308, 2);
             removeButton.Click += async delegate { await RemoveSelectedAsync(); };
 
-            uninstallButton = MakeButton("Undo the last install (restore the backup)", 308, 3);
+            removeEverythingButton = MakeButton("Remove everything (UE4SS and all mods)", 308, 3);
+            removeEverythingButton.Click += async delegate { await RemoveEverythingAsync(); };
+
+            uninstallButton = MakeButton("Undo the last install or removal (restore the backup)", 308, 4);
             uninstallButton.Click += async delegate { await UninstallAsync(); };
 
-            updateButton = MakeButton("Check for UE4SS update", 308, 4);
+            updateButton = MakeButton("Check for UE4SS update", 308, 5);
             updateButton.Click += async delegate { await CheckUpdateAsync(); };
 
-            logButton = MakeButton("Open install log", 308, 5);
+            logButton = MakeButton("Open install log", 308, 6);
             logButton.Click += delegate { OpenLog(); };
 
-            activityLabel = new Label { Text = "Activity:", Left = 12, Top = 540, Width = 100 };
+            activityLabel = new Label { Text = "Activity:", Left = 12, Top = 580, Width = 100 };
             logBox = new TextBox
             {
-                Left = 12, Top = 562, Width = 616, Height = 168, Multiline = true, ReadOnly = true,
+                Left = 12, Top = 602, Width = 616, Height = 168, Multiline = true, ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical, Font = new Font("Consolas", 9f),
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
             };
@@ -636,7 +640,7 @@ namespace CronosModsInstaller
             Controls.AddRange(new Control[] {
                 titleLabel, gameLabel, gameBox, chooseButton,
                 modsLabel, modList, detailsBox,
-                standaloneButton, uplusButton, removeButton, uninstallButton, updateButton, logButton,
+                standaloneButton, uplusButton, removeButton, removeEverythingButton, uninstallButton, updateButton, logButton,
                 activityLabel, logBox
             });
 
@@ -783,6 +787,7 @@ namespace CronosModsInstaller
             standaloneButton.Enabled = enabled && picked;
             uplusButton.Enabled = enabled && picked;
             removeButton.Enabled = enabled && picked;
+            removeEverythingButton.Enabled = enabled;
             uninstallButton.Enabled = enabled;
             updateButton.Enabled = enabled && manifest != null;
             chooseButton.Enabled = !busyNow;
@@ -1000,11 +1005,69 @@ namespace CronosModsInstaller
             await RunAndReport("-Edition Standalone -Action RemoveMod " + Common() + IdsArg(ids));
         }
 
+        // Removes UE4SS (any version or layout the installer knows) and every mod inside it. Two steps: first a look-only
+        // pass that lists what it found in the Activity box, then a confirmation. A full backup is made before anything
+        // is deleted, and the Undo button restores it.
+        async Task RemoveEverythingAsync()
+        {
+            if (!HasGame()) return;
+            SetBusy(true, true);
+            int code;
+            try
+            {
+                Log("Looking for UE4SS in the game folder...");
+                code = await RunInstallerAsync("-Action Detect " + Common());
+            }
+            catch (Exception ex)
+            {
+                Log("Could not look for UE4SS: " + ex.Message);
+                SetBusy(false, HasGame());
+                return;
+            }
+            SetBusy(false, HasGame());
+            if (code == 4)
+            {
+                Log("There is nothing to remove: no UE4SS install was found.");
+                return;
+            }
+            if (code != 0)
+            {
+                Log("Looking for UE4SS failed (exit code " + code + "). The lines above say what happened.");
+                return;
+            }
+
+            var answer = MessageBox.Show(this,
+                "This removes UE4SS and ALL mods inside it, including mods that were not installed by this app.\n\n" +
+                "What was found is listed in the Activity box. Read it first.\n\n" +
+                "A backup is made before anything is deleted, and \"Undo\" restores it. Pak mods and the game files are not touched.\n" +
+                "Mods that need UE4SS (for example UltraPlus) stop working until UE4SS is back.\n\n" +
+                "Close the game first. Remove everything?",
+                "Remove everything", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (answer != DialogResult.Yes)
+            {
+                Log("No change made.");
+                return;
+            }
+            Log("Removing UE4SS and all its mods...");
+            await RunAndReport("-Action RemoveAll " + Common());
+        }
+
         // Uninstall restores the newest install backup. Its type decides what the prompt offers.
         async Task UninstallAsync()
         {
             if (!HasGame()) return;
             string last = LastInstallEdition();
+
+            if (last == "RemoveAll")
+            {
+                var r = MessageBox.Show(this,
+                    "Put back everything that \"Remove everything\" took out: UE4SS and all its mods.\n\nContinue?",
+                    "Undo (remove everything)", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (r != DialogResult.Yes) return;
+                Log("Restoring what \"Remove everything\" removed...");
+                await RunAndReport("-Action Uninstall " + Common());
+                return;
+            }
 
             if (last == null)
             {
@@ -1046,7 +1109,7 @@ namespace CronosModsInstaller
             }
         }
 
-        // "Standalone" or "UPlus" for the newest install backup that has not been restored yet, or null.
+        // "Standalone", "UPlus" or "RemoveAll" for the newest backup that has not been restored yet, or null.
         static string LastInstallEdition()
         {
             string backups = Path.Combine(Program.DataDir, "backups");
@@ -1055,12 +1118,14 @@ namespace CronosModsInstaller
             foreach (var dir in Directory.GetDirectories(backups))
             {
                 string name = Path.GetFileName(dir);
-                if (name.EndsWith("_Standalone", StringComparison.Ordinal) || name.EndsWith("_UPlus", StringComparison.Ordinal))
+                if (name.EndsWith("_Standalone", StringComparison.Ordinal) || name.EndsWith("_UPlus", StringComparison.Ordinal)
+                    || name.EndsWith("_RemoveAll", StringComparison.Ordinal))
                 {
                     if (best == null || string.CompareOrdinal(name, best) > 0) best = name;
                 }
             }
             if (best == null) return null;
+            if (best.EndsWith("_RemoveAll", StringComparison.Ordinal)) return "RemoveAll";
             return best.EndsWith("_UPlus", StringComparison.Ordinal) ? "UPlus" : "Standalone";
         }
 

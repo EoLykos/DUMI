@@ -45,7 +45,7 @@ Speeds up the player when moving straight ahead of the camera. Strafing and diag
    powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
    ```
 
-4. The built app is written to `Installer\DUMI.exe`.
+4. The built app is written to `Release\DUMI_1.1.0\DUMI.exe`, in a folder of its own. To name another version, add `-Version 1.2.0` to the command.
 
 The build embeds `Installer\Install-CronosMods.ps1` inside the exe, so `DUMI.exe` works when copied on its own. It needs nothing beside it. When it runs, the app writes that script to `%LOCALAPPDATA%\CronosModsInstaller\bin` and runs it from there with PowerShell. The script in `bin` is always a byte-for-byte copy of the one built into the exe.
 
@@ -76,9 +76,36 @@ The hashes live in the same repository as the mods, so they protect against corr
 3. Check the game folder at the top, and use "Choose..." if it's wrong.
 4. Tick the mods you want. Click a mod to read what it does.
 5. Click **Install UE4SS + selected mods**, or **Install selected mods only** if UE4SS is already installed (for example by UltraPlus).
-6. To remove mods, tick them and click **Remove selected mods**. **Undo the last install** restores the backup the last install made.
+6. To remove some mods, tick them and click **Remove selected mods**.
+7. To remove UE4SS itself together with every mod, click **Remove everything (UE4SS and all mods)**. See "Removing UE4SS" below.
+8. **Undo the last install or removal** restores the backup the last install or removal made.
 
 Every file the installer replaces is copied to a backup folder first (`%LOCALAPPDATA%\CronosModsInstaller\backups`).
+
+## Removing UE4SS
+
+**Remove everything (UE4SS and all mods)** works on any UE4SS install in the game's exe folder, not only one made by DUMI. It first
+looks (the Activity box lists exactly what it found and what would go), then asks you to confirm. It does nothing if it finds no UE4SS.
+
+What it recognizes:
+- **Current layout:** `dwmapi.dll` and a `ue4ss` folder (UE4SS 4.0 and the 3.0.1 experimental builds).
+- **3.0.x layout:** `dwmapi.dll`, `UE4SS.dll`, `UE4SS-settings.ini` and `Mods` beside the game exe.
+- **2.x layout:** `ue4ss.dll` (Standard build) or `xinput1_3.dll` (Xinput build), plus `UE4SS-settings.ini` and `Mods`.
+- Both old and new files at once, and a leftover proxy DLL without UE4SS.
+
+The version is named by comparing the main DLL's SHA-256 with every official release from 1.3.5 to 4.0.0. A build that isn't on that
+list is still recognized, and shown with its commit id. A DLL is only counted as UE4SS when it is clearly UE4SS: the proxy by its file
+properties ("UE4SS Injection Proxy"), a main DLL by its checksum or by sitting next to `UE4SS-settings.ini`. Other DLLs (ReShade, a
+real `xinput1_3.dll` from something else) are left alone.
+
+What it removes: the UE4SS files and the `Mods` folder with every mod inside, including mods this installer didn't add (the list says
+which are which, and warns when UltraPlus is present, because UltraPlus stops working without UE4SS). It never touches the game files,
+pak mods in `Content\Paks\~mods`, or other DLLs.
+
+Safety: every file is copied to the backup folder first and the copies are checked before anything is deleted. **Undo** puts the
+backup back, and the tests restore the folder byte for byte.
+
+Not covered: UE4SS in a folder other than the game's exe folder, and a UE4SS proxy that isn't built from the official proxy.
 
 ## Updating a mod (for the maintainer)
 
@@ -97,6 +124,7 @@ All code is here. The `.exe` is built from `App\CronosModsInstaller.cs` by `App\
 - FasterMovement tested in the base game and in Lazarus.
 - The mod list loads from GitHub, and each file is verified against the manifest.
 - "Install UE4SS + selected mods" and "Remove selected mods" are tested through the window on a Steam install of the game.
+- "Remove everything" is tested through the window on a Steam install of the game, and with its undo on fake game folders built from the official UE4SS releases (2.5.2 Standard and Xinput, 3.0.1, an experimental build, 4.0.0, and two layouts at once), with decoy files that must be left alone.
 - The undo button and the UE4SS update button are tested only on a fake game folder, not yet through the window on a real install.
 - U+ install and uninstall (the older all-mods version) were tested on a real game install.
 - Epic Games and GOG installs are not yet tested.
